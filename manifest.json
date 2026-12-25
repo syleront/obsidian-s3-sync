@@ -1,0 +1,9 @@
+{
+  "id": "simple-s3-sync",
+  "name": "Simple S3 Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.6.0",
+  "description": "Синхронизация заметок между несколькими устройствами через S3 с честной обработкой удалений.",
+  "author": "Syleront",
+  "isDesktopOnly": false
+}
