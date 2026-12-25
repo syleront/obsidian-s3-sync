@@ -232,10 +232,13 @@ class Tab extends PluginSettingTab {
     const engine = p.engine;
     if (!engine) return;
     const keep = new Setting(el).setName('Хранить удалённое и прошлые версии, дней').setDesc('Общая настройка для всех устройств. 0: не хранить');
-    engine.info().then(i => keep.addText(t => t.setValue(String(i.cfg.keep)).onChange(v => {
-      const n = Number(v);
-      if (v.trim() && Number.isInteger(n) && n >= 0 && n <= 3650) engine.setKeep(n).then(() => p.schedule(2000));
-    })));
+    // Скобки обязательны: у Setting есть свой then(), и промис, получивший Setting, разворачивает его бесконечно.
+    engine.info().then(i => {
+      keep.addText(t => t.setValue(String(i.cfg.keep)).onChange(v => {
+        const n = Number(v);
+        if (v.trim() && Number.isInteger(n) && n >= 0 && n <= 3650) engine.setKeep(n).then(() => p.schedule(2000));
+      }));
+    });
     new Setting(el).setName('Сверить всё с сервером').setDesc('Проверить читаемую копию целиком и убрать ненужное').addButton(b => b.setButtonText('Сверить').onClick(async () => {
       b.setDisabled(true);
       try { await engine.rebuild(); new Notice('Готово'); } catch (e) { new Notice(msg(e)); } finally { b.setDisabled(false); }
