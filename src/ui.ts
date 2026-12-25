@@ -51,6 +51,12 @@ export function askMassDelete(app: App, where: 'local' | 'remote', paths: string
   }, [{ text: 'Удалить', value: 'delete', danger: true }, { text: 'Вернуть файлы', value: 'restore', cta: true }]);
 }
 
+export function askPluginRemoved(app: App, name: string): Promise<'all' | 'here' | null> {
+  return ask(app, 'Плагин удалён', el => {
+    el.createEl('p', { text: `Ты удалил на этом устройстве плагин «${name}». Убрать его и на остальных? Там он выключится, а его настройки останутся.` });
+  }, [{ text: 'Только здесь', value: 'here', cta: true }, { text: 'На всех', value: 'all', danger: true }]);
+}
+
 export function askYes(app: App, title: string, text: string, yes: string): Promise<true | null> {
   return ask(app, title, el => { el.createEl('p', { text }); }, [{ text: yes, value: true as const, danger: true }]);
 }

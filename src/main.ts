@@ -1,14 +1,16 @@
 import { type App, MarkdownView, Notice, Platform, Plugin, PluginSettingTab, Setting } from 'obsidian';
-import { Engine } from './engine.ts';
+import { Engine, type State } from './engine.ts';
 import { readRemotelySave } from './legacy.ts';
 import { IdbStore, ObsidianFs, http } from './platform.ts';
+import { ObsidianPluginHost } from './pluginHost.ts';
+import { type PluginState, PluginSync } from './plugins.ts';
 import { S3, type S3Config } from './s3.ts';
 import { HistoryModal, askJoin, askMassDelete, askYes } from './ui.ts';
 
-interface Settings extends S3Config { prefix: string; deviceName: string; pollSec: number; mirror: boolean; enabled: boolean }
+interface Settings extends S3Config { prefix: string; deviceName: string; pollSec: number; mirror: boolean; enabled: boolean; plugins: boolean }
 const DEFAULTS: Settings = {
   endpoint: '', region: 'us-east-1', bucket: '', accessKey: '', secretKey: '', pathStyle: true,
-  prefix: '', deviceName: '', pollSec: 15, mirror: true, enabled: false,
+  prefix: '', deviceName: '', pollSec: 15, mirror: true, enabled: false, plugins: false,
 };
 const SHARED: (keyof Settings)[] = ['endpoint', 'region', 'bucket', 'accessKey', 'secretKey', 'pathStyle', 'prefix', 'mirror'];
 const guessName = () => Platform.isIosApp ? (Platform.isTablet ? 'iPad' : 'iPhone') : Platform.isAndroidApp ? 'Android' : Platform.isMacOS ? 'Mac' : Platform.isWin ? 'Windows' : 'Linux';
@@ -26,11 +28,16 @@ export default class SimpleS3Sync extends Plugin {
   private lastError = '';
   private lastSync = 0;
   private ready = false;
+  private plugins: PluginSync | null = null;
+  private host!: ObsidianPluginHost;
+  private pluginsAt = 0;
+  private pluginsSig = '';
 
   async onload() {
     this.cfg = { ...DEFAULTS, ...await this.loadData() };
     if (!this.cfg.deviceName) this.cfg.deviceName = guessName();
     this.fs = new ObsidianFs(this.app);
+    this.host = new ObsidianPluginHost(this.app);
     this.addSettingTab(new Tab(this.app, this));
     this.addRibbonIcon('refresh-cw', 'Синхронизировать', () => this.run(true));
     if (!Platform.isMobile) this.bar = this.addStatusBarItem();
@@ -63,15 +70,17 @@ export default class SimpleS3Sync extends Plugin {
   prefix() { const p = this.cfg.prefix.trim().replace(/^\/+|\/+$/g, ''); return p ? p + '/' : ''; }
 
   connect() {
-    this.engine = null; this.paused = false; this.lastError = '';
+    this.engine = null; this.plugins = null; this.paused = false; this.lastError = '';
     if (!this.ready || !this.cfg.enabled || !this.configured()) { this.show(this.cfg.enabled ? 'S3: не настроен' : 'S3: выключен'); return; }
     const vaultId = (this.app as any).appId ?? this.app.vault.getName();
     const target = [this.cfg.endpoint.trim(), this.cfg.bucket, this.prefix()].join('|');
-    this.engine = new Engine(this.fs, this.s3(), new IdbStore(vaultId, target), {
+    this.engine = new Engine(this.fs, this.s3(), new IdbStore<State>(vaultId, target), {
       join: i => askJoin(this.app, i),
       massDelete: (w, p) => askMassDelete(this.app, w, p),
       progress: t => this.show('S3: ' + t),
     }, { prefix: this.prefix(), deviceName: this.cfg.deviceName, mirror: this.cfg.mirror });
+    if (this.cfg.plugins) this.plugins = new PluginSync(this.s3(), new IdbStore<PluginState>(vaultId, target + '|plugins'), this.host, this.prefix());
+    this.pluginsAt = 0;
     this.schedule(500);
   }
 
@@ -101,6 +110,7 @@ export default class SimpleS3Sync extends Plugin {
       const r = await engine.sync();
       if (engine !== this.engine) return;
       this.paused = r.status === 'paused';
+      if (!this.paused) await this.syncPlugins(manual);
       this.show(this.paused ? 'S3: пауза' : r.warnings.length ? `S3: внимание (${r.warnings.length})` : 'S3: ✓', r.warnings.join('\n'));
       const text = r.warnings.slice(0, 5).join('\n');
       if (text && (manual || text !== this.lastError)) new Notice(text, 10000);
@@ -116,6 +126,21 @@ export default class SimpleS3Sync extends Plugin {
       this.busy = false; this.lastSync = Date.now();
       if (this.again) { this.again = false; this.schedule(1000); }
     }
+  }
+
+  /** При запуске, по кнопке, после изменений в списке плагинов и раз в 10 минут. */
+  private async syncPlugins(manual: boolean) {
+    const p = this.plugins;
+    if (!p || (!manual && Date.now() - this.pluginsAt < 600_000 && this.host.signature() === this.pluginsSig)) return;
+    this.show('S3: плагины…');
+    try {
+      const notes = await p.sync();
+      if (notes.length) new Notice(notes.join('\n'), 10000);
+    } catch (e) {
+      console.error('Simple S3 Sync: плагины', e);
+      if (manual) new Notice('Плагины: ' + msg(e), 10000);
+    }
+    this.pluginsAt = Date.now(); this.pluginsSig = this.host.signature();
   }
 
   private show(text: string, tip = '') { this.bar?.setText(text); if (this.bar) this.bar.title = tip; }
@@ -201,6 +226,8 @@ class Tab extends PluginSettingTab {
     this.text('Имя устройства', 'deviceName');
     new Setting(el).setName('Проверять сервер каждые, секунд').addText(t => t.setValue(String(p.cfg.pollSec)).onChange(async v => { const n = Number(v); if (n >= 5 && n <= 3600) { p.cfg.pollSec = n; await p.save(false); } }));
     new Setting(el).setName('Читаемая копия').setDesc('Держать в папке notes/ обычные файлы, чтобы их было видно в бакете и в бэкапах').addToggle(t => t.setValue(p.cfg.mirror).onChange(async v => { p.cfg.mirror = v; this.dirty = true; await p.save(false); }));
+
+    new Setting(el).setName('Общие плагины').setDesc('Плагины, включённые на одном устройстве, сами ставятся вместе с настройками на остальные, где включён этот пункт. Их код и настройки (в том числе ключи, если они там есть) лежат в бакете, поэтому доступ к нему должен быть только у тебя.').addToggle(t => t.setValue(p.cfg.plugins).onChange(async v => { p.cfg.plugins = v; this.dirty = false; await p.save(); }));
 
     const engine = p.engine;
     if (!engine) return;

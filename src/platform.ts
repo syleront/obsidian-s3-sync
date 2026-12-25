@@ -1,6 +1,6 @@
 // Всё, что связывает движок с Obsidian: файлы, сеть, хранилище состояния.
 import { type App, Platform, TFile, normalizePath, requestUrl } from 'obsidian';
-import { Changed, type Expect, type Fs, type LocalFile, type State, type Store } from './engine.ts';
+import { Changed, type Expect, type Fs, type LocalFile } from './engine.ts';
 import type { Http } from './s3.ts';
 
 const WIN_BAD = /[<>:"|?*]|[. ](\/|$)|(^|\/)(con|prn|aux|nul|com\d|lpt\d)(\.|\/|$)/i;
@@ -80,7 +80,7 @@ export const http: Http = async r => {
 };
 
 /** Состояние живёт в базе устройства, а не в папке заметок, чтобы не уехать на другое устройство вместе с ней. */
-export class IdbStore implements Store {
+export class IdbStore<T> {
   private name: string; private key: string;
   constructor(vaultId: string, target: string) { this.name = 'simple-s3-sync-' + vaultId; this.key = target; }
   private open(): Promise<IDBDatabase> {
@@ -99,6 +99,6 @@ export class IdbStore implements Store {
       });
     } finally { db.close(); }
   }
-  async load() { return (await this.tx('readonly', s => s.get(this.key)) as State | undefined) ?? null; }
-  async save(st: State) { await this.tx('readwrite', s => s.put(st, this.key)); }
+  async load() { return (await this.tx('readonly', s => s.get(this.key)) as T | undefined) ?? null; }
+  async save(st: T) { await this.tx('readwrite', s => s.put(st, this.key)); }
 }
